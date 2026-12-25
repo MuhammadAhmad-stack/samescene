@@ -1,0 +1,176 @@
+ <!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SameScene</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#0f0e13;color:#f3eff5;font:15px system-ui,sans-serif;height:100vh;height:100dvh;overflow:hidden;display:grid;grid-template-columns:1fr clamp(170px,24vw,300px);grid-template-rows:minmax(0,1fr)}
+main{position:relative;min-width:0;min-height:0;display:grid;place-items:center;background:#000}
+#movie{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#hint{color:#a59fac;text-align:center;padding:24px}
+aside{background:#1c1a22;border-left:1px solid #302c39;padding:12px;display:flex;flex-direction:column;justify-content:center;gap:10px;min-height:0;overflow:auto}
+aside video{width:100%;flex:1 1 0;min-height:60px;max-height:200px;object-fit:cover;background:#29262f;border:2px solid #e8a0b4;border-radius:14px}
+#me{transform:scaleX(-1)}
+#bar{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+button,label{background:#2c2934;color:#f3eff5;border:0;border-radius:10px;padding:9px 6px;font:600 13px system-ui;cursor:pointer;text-align:center}
+#start,#copy{background:#e8a0b4;color:#1c1016;grid-column:1/-1}
+#end{color:#ff8f8f}
+[hidden]{display:none!important}
+#status{font-size:12px;color:#a59fac;text-align:center}
+#exit{position:fixed;top:8px;left:8px;opacity:.45;z-index:2}
+.cinema #bar,.cinema #status{display:none}
+@media(orientation:portrait){
+body{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}
+aside{display:grid;grid-template-columns:1fr 1fr;border:0}
+aside video{height:22vh}
+#bar,#status{grid-column:1/-1}
+}
+</style>
+</head>
+<body>
+<main>
+  <video id="movie" autoplay playsinline hidden></video>
+  <p id="hint">Create a room, then send the link to your person.</p>
+</main>
+<button id="exit" hidden>Exit full screen</button>
+<aside>
+  <video id="me" autoplay playsinline muted></video>
+  <video id="them" autoplay playsinline></video>
+  <div id="bar">
+    <button id="start">Create room</button>
+    <button id="copy" hidden>Copy invite link</button>
+    <button id="share" hidden>Share screen</button>
+    <label id="pick" hidden>Video file<input id="file" type="file" accept="video/*" hidden></label>
+    <button id="stopm" hidden>Stop movie</button>
+    <button id="mic" hidden>Mute mic</button>
+    <button id="camb" hidden>Camera off</button>
+    <button id="full" hidden>Full screen</button>
+    <button id="end" hidden></button>
+  </div>
+  <p id="status">Headphones stop echo.</p>
+</aside>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const room=location.hash.slice(1);
+let conn,over,wake,peer,cam,guest,movieStream,movieCall;
+const say=t=>$('status').textContent=t;
+const play=v=>v.play().catch(()=>{say('Tap the screen to turn on sound.');document.addEventListener('click',()=>v.play(),{once:true})});
+if(room){$('start').textContent='Join room';$('hint').textContent='You’re invited. Press Join room.'}
+
+$('start').onclick=async()=>{
+  const audio={echoCancellation:true,noiseSuppression:true};
+  try{cam=await navigator.mediaDevices.getUserMedia({audio,video:true})}
+  catch{try{cam=await navigator.mediaDevices.getUserMedia({audio})}
+  catch{return say('Allow camera or microphone, then try again. Open the link in Chrome or Safari.')}}
+  $('me').srcObject=cam;$('start').hidden=true;say('Connecting…');
+  peer=new Peer();
+  peer.on('error',e=>say(e.type==='peer-unavailable'?'Room not found. Ask for a new link.':'Connection problem. Reload and try again.'));
+  peer.on('open',id=>{
+    for(const i of ['mic','camb','full','end'])$(i).hidden=false;
+    $('end').textContent=room?'Leave':'End room';awake();
+    room?join():host(id);
+  });
+};
+
+function host(id){
+  $('copy').hidden=$('pick').hidden=false;
+  if(navigator.mediaDevices.getDisplayMedia)$('share').hidden=false;
+  say('Room ready. Send the link and keep this page open.');
+  $('copy').onclick=()=>{
+    if(['127.0.0.1','localhost',''].includes(location.hostname))return say('Open your online https link first. This one only works on your computer.');
+    const link=location.href.split('#')[0]+'#'+id;
+    navigator.clipboard.writeText(link).then(()=>say('Link copied.'),()=>say(link));
+  };
+  peer.on('connection',c=>{
+    if(guest)return c.on('open',()=>{c.send('full');setTimeout(()=>c.close(),500)});
+    guest=c;
+    c.on('close',()=>{guest=null;movieCall=null;$('them').srcObject=null;say('Your person left.')});
+  });
+  peer.on('call',call=>{
+    if(!guest||call.peer!==guest.peer)return call.close();
+    call.answer(cam);
+    call.on('stream',s=>{$('them').srcObject=s;play($('them'));say('Connected.');if(movieStream&&!movieCall)send()});
+  });
+}
+
+function join(){
+  const c=conn=peer.connect(room);
+  c.on('open',()=>{
+    peer.call(room,cam,{metadata:'cam'}).on('stream',s=>{$('them').srcObject=s;play($('them'));say('Connected.')});
+  });
+  c.on('data',d=>{
+    if(d==='full'){say('This room already has two people.');peer.destroy()}
+    if(d==='end')finish('Your person ended the room.');
+    if(d==='stop'){$('movie').hidden=true;$('hint').hidden=false}
+  });
+  c.on('close',()=>{if(!over&&!peer.destroyed)say('The room closed.')});
+  peer.on('call',call=>{
+    if(call.peer!==room)return;
+    call.answer();
+    call.on('stream',s=>{$('movie').srcObject=s;show();play($('movie'))});
+  });
+  $('hint').textContent='Waiting for the movie to start.';
+}
+
+function show(){if(!room)$('stopm').hidden=false;$('movie').hidden=false;$('hint').hidden=true}
+function send(){if(guest)movieCall=peer.call(guest.peer,movieStream,{metadata:'movie'})}
+function stop(){$('stopm').hidden=true;movieCall?.close();movieCall=null;movieStream=null;guest?.send('stop')}
+
+$('share').onclick=async()=>{
+  let s;
+  try{s=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true})}catch{return}
+  stop();movieStream=s;
+  const v=$('movie');v.controls=false;v.muted=true;v.srcObject=s;show();play(v);send();
+  if(!s.getAudioTracks().length)say('No movie sound. In Chrome or Edge, share a tab and turn on tab audio.');
+  s.getVideoTracks()[0].onended=()=>{if(movieStream===s){stop();v.hidden=true;$('hint').hidden=false}};
+};
+
+$('file').onchange=e=>{
+  const f=e.target.files[0],v=$('movie');
+  if(!f)return;
+  if(!v.captureStream&&!v.mozCaptureStream)return say('This device can’t send video files. Use Chrome on a laptop or Android.');
+  stop();v.srcObject=null;v.muted=false;v.controls=true;v.src=URL.createObjectURL(f);show();
+  v.onplaying=()=>{v.onplaying=null;movieStream=v.captureStream?v.captureStream():v.mozCaptureStream();send()};
+  play(v);
+};
+
+$('mic').onclick=()=>{
+  const t=cam.getAudioTracks()[0];if(!t)return;
+  t.enabled=!t.enabled;$('mic').textContent=t.enabled?'Mute mic':'Unmute mic';
+};
+
+function clearMovie(){const v=$('movie');movieStream?.getTracks().forEach(t=>t.stop());stop();v.onplaying=null;v.pause();v.srcObject=null;v.removeAttribute('src');v.hidden=true;$('hint').hidden=false;$('file').value=''}
+$('stopm').onclick=clearMovie;
+function finish(msg){
+  if(over)return;over=true;
+  clearMovie();cam?.getTracks().forEach(t=>t.stop());peer?.destroy();wake?.release();cinema(false);
+  $('me').srcObject=$('them').srcObject=null;
+  for(const b of $('bar').children)b.hidden=true;
+  $('start').hidden=false;$('start').textContent='New room';
+  $('start').onclick=()=>{location.href=location.href.split('#')[0].split('?')[0]+'?n='+Date.now()};
+  $('hint').textContent=msg;say(msg);
+}
+let armed;
+$('end').onclick=()=>{
+  const b=$('end'),text=b.textContent;
+  if(!armed){armed=true;b.textContent='Tap again';setTimeout(()=>{armed=false;b.textContent=room?'Leave':'End room'},3000);return}
+  if(!room)guest?.send('end');
+  setTimeout(()=>finish(room?'You left the room.':'Room ended.'),300);
+};
+$('camb').onclick=()=>{const t=cam.getVideoTracks()[0];if(!t)return;t.enabled=!t.enabled;$('camb').textContent=t.enabled?'Camera off':'Camera on'};
+function cinema(on){
+  document.body.classList.toggle('cinema',on);$('exit').hidden=!on;
+  if(on)document.documentElement.requestFullscreen?.().catch(()=>{});
+  else if(document.fullscreenElement)document.exitFullscreen();
+}
+$('full').onclick=()=>cinema(true);
+$('exit').onclick=()=>cinema(false);
+document.onfullscreenchange=()=>{if(!document.fullscreenElement)cinema(false)};
+async function awake(){try{wake=await navigator.wakeLock.request('screen')}catch{}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cam&&!over)awake()});
+</script>
+</body>
+</html>
